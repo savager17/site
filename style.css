@@ -1,0 +1,57 @@
+<?php
+declare(strict_types=1);
+session_start();
+require_once __DIR__ . '/../controllers/AuthController.php';
+require_once __DIR__ . '/../controllers/LessonController.php';
+
+AuthController::requireAuth();
+
+// FIX: проверка CSRF-токена
+AuthController::verifyCsrf();
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ' . BASE_URL . '/dashboard.php');
+    exit;
+}
+
+$user     = AuthController::currentUser();
+$lessonId = (int) ($_POST['lesson_id'] ?? 0);
+
+if ($lessonId === 0) {
+    header('Location: ' . BASE_URL . '/dashboard.php?error=' . urlencode('Урок не найден'));
+    exit;
+}
+
+// Учитель и администратор не могут проходить уроки
+if (in_array($user['role'], ['teacher', 'admin'], true)) {
+    header('Location: ' . BASE_URL . '/lesson.php?id=' . $lessonId);
+    exit;
+}
+
+// Студент может отмечать только уроки из своей группы
+if ($user['role'] === 'user') {
+    require_once __DIR__ . '/../models/Group.php';
+    $groupModel = new Group();
+    if (!$groupModel->hasAccessToLesson((int) $user['id'], $lessonId)) {
+        header('Location: ' . BASE_URL . '/dashboard.php?error=' . urlencode('Нет доступа к этому уроку'));
+        exit;
+    }
+}
+
+(new LessonController())->toggleComplete($lessonId, (int) $user['id']);
+
+// FIX: защита от Open Redirect — принимаем Referer только с нашего домена
+$fallback = '/lesson.php?id=' . $lessonId;
+$ref = $fallback;
+
+if (!empty($_SERVER['HTTP_REFERER'])) {
+    $parsed = parse_url($_SERVER['HTTP_REFERER']);
+    $host   = $parsed['host'] ?? '';
+    // Разрешаем редирект только если хост совпадает с нашим или пустой (относительный)
+    if ($host === '' || $host === ($_SERVER['HTTP_HOST'] ?? '')) {
+        $ref = $_SERVER['HTTP_REFERER'];
+    }
+}
+
+header('Location: ' . $ref);
+exit;
